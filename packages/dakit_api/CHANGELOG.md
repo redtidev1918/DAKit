@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/redtidev1918/DAKit/compare/dakit_api-v1.2.0...dakit_api-v1.2.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **api:** validate OAuth callback ownership before consuming a transaction ([#54](https://github.com/redtidev1918/DAKit/issues/54)) ([b52bda4](https://github.com/redtidev1918/DAKit/commit/b52bda4a9866b39a89e93cfe8a2da2d7d4aee731))
+
 ## [1.2.0](https://github.com/redtidev1918/DAKit/compare/dakit_api-v1.1.1...dakit_api-v1.2.0) (2026-10-12)
 
 
