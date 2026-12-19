@@ -123,6 +123,10 @@ final class OAuthAuthorizationCoordinator {
     }
     final recovered = pending;
     if (recovered == null) return null;
+    if (initialCallback != null && !_belongsTo(recovered, initialCallback)) {
+      if (!waitForCallback) return null;
+      initialCallback = null;
+    }
     return _singleFlight(
       () => _complete(recovered, initialCallback: initialCallback),
     );
@@ -278,6 +282,7 @@ final class OAuthAuthorizationCoordinator {
     try {
       final callbackUri = await _nextCallback(
         remaining ?? timeout,
+        pending: pending,
         cancellation: cancellation,
         afterListening: afterListening,
         initialCallback: initialCallback,
@@ -361,8 +366,21 @@ final class OAuthAuthorizationCoordinator {
     }
   }
 
+  bool _belongsTo(PendingAuthorization pending, Uri uri) {
+    if (!_flow.matchesRedirect(config, uri)) return false;
+    if (PkceFlow.matchesState(uri, pending.state)) return true;
+    _record(
+      DiagnosticStage.oauthCallback,
+      DiagnosticLevel.warning,
+      'oauth.callback.state_mismatch',
+      'Rejected a redirect outside the pending authorization.',
+    );
+    return false;
+  }
+
   Future<Uri> _nextCallback(
     Duration wait, {
+    required PendingAuthorization pending,
     required Completer<void> cancellation,
     Future<void> Function()? afterListening,
     Uri? initialCallback,
@@ -370,7 +388,9 @@ final class OAuthAuthorizationCoordinator {
     final controller = StreamController<Uri>();
     late final StreamSubscription<Uri> subscription;
     subscription = _callbacks.uris.listen((uri) {
-      if (_flow.matchesRedirect(config, uri) && !controller.isClosed) {
+      if (!controller.isClosed &&
+          !cancellation.isCompleted &&
+          _belongsTo(pending, uri)) {
         controller.add(uri);
       }
     }, onError: controller.addError);

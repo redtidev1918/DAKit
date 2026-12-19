@@ -1,8 +1,7 @@
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:dakit_core/dakit_core.dart';
-import 'package:crypto/crypto.dart';
+import 'package:oauth2/oauth2.dart' show AuthorizationCodeGrant;
 
 import 'oauth_config.dart';
 
@@ -37,26 +36,38 @@ final class PkceFlow {
   PendingAuthorization start(OAuthConfig config, {DateTime? now}) {
     final codeVerifier = _randomString(64);
     final state = _randomString(48);
-    final digest = sha256.convert(ascii.encode(codeVerifier));
-    final challenge = base64Url.encode(digest.bytes).replaceAll('=', '');
-    final query = <String, String>{
-      'response_type': 'code',
-      'client_id': config.clientId,
-      'redirect_uri': config.redirectUri.toString(),
-      'scope': config.scopes.join(' '),
-      'state': state,
-      'code_challenge': challenge,
-      'code_challenge_method': 'S256',
-    };
-
-    return PendingAuthorization(
-      authorizationUri: config.authorizationEndpoint.replace(
-        queryParameters: query,
-      ),
-      state: state,
+    // Use Dart's OAuth grant for the request and S256 challenge. DAKit
+    // retains the verifier for cold starts and the configured token transport.
+    final grant = AuthorizationCodeGrant(
+      config.clientId,
+      config.authorizationEndpoint,
+      config.tokenEndpoint,
       codeVerifier: codeVerifier,
-      createdAt: (now ?? DateTime.now()).toUtc(),
     );
+    try {
+      return PendingAuthorization(
+        authorizationUri: grant.getAuthorizationUrl(
+          config.redirectUri,
+          scopes: config.scopes,
+          state: state,
+        ),
+        state: state,
+        codeVerifier: codeVerifier,
+        createdAt: (now ?? DateTime.now()).toUtc(),
+      );
+    } finally {
+      grant.close();
+    }
+  }
+
+  /// Select a single transaction before consuming a redirect. The final
+  /// callback validator independently enforces this same requirement.
+  static bool matchesState(Uri callbackUri, String expected) {
+    final states = callbackUri.queryParametersAll['state'];
+    return expected.isNotEmpty &&
+        states != null &&
+        states.length == 1 &&
+        states.single == expected;
   }
 
   AuthorizationCallback validateCallback({
@@ -82,8 +93,7 @@ final class PkceFlow {
             'The OAuth callback URI does not match the configured redirect.',
       );
     }
-    final state = callbackUri.queryParameters['state'];
-    if (state == null || state != pending.state) {
+    if (!matchesState(callbackUri, pending.state)) {
       throw const DAKitException(
         kind: DAKitFailureKind.authentication,
         code: 'oauth.callback.state_mismatch',

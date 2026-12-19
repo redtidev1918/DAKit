@@ -11,6 +11,136 @@ void main() {
     redirectUri: Uri.parse('dakit://oauth/callback'),
   );
 
+  // DeviantArt's OAuth 2.1 authorization response (checked 2026-12-19,
+  // https://deviantart.readme.io/docs/authentication), with synthetic codes.
+  // Ordering follows DAViewer's native and WebView callback channels.
+  test(
+    'cancelled and duplicate redirects cannot consume the next login',
+    () async {
+      final callbacks = FakeCallbackSource();
+      addTearDown(callbacks.controller.close);
+      final store = MemoryPendingStore();
+      final endpoint = FakeOAuthEndpoint();
+      final first = Completer<Uri>();
+      final diagnostics = MemoryDiagnostics();
+      final coordinator = buildCoordinator(
+        config: config,
+        callbacks: callbacks,
+        pendingStore: store,
+        tokenStore: MemoryTokenStore(),
+        endpoint: endpoint,
+        diagnostics: diagnostics,
+        launcher: FakeLauncher((uri) async {
+          if (!first.isCompleted) {
+            first.complete(uri);
+            return;
+          }
+          final oldState = (await first.future).queryParameters['state']!;
+          final state = uri.queryParameters['state']!;
+          expect(state, isNot(oldState));
+          Uri response(String code, Object state) => config.redirectUri.replace(
+            queryParameters: {'code': code, 'state': state},
+          );
+          callbacks.add(response('previous', oldState));
+          callbacks.add(response('ambiguous', [oldState, state]));
+          callbacks.add(response('current', state));
+          callbacks.add(response('duplicate', state));
+        }),
+        now: now,
+      );
+      final expired = expectLater(
+        coordinator.authorize(),
+        throwsA(
+          isA<DAKitException>().having(
+            (e) => e.code,
+            'code',
+            'oauth.transaction.cancelled',
+          ),
+        ),
+      );
+      await first.future;
+      await coordinator.cancelPending();
+      await expired;
+      await coordinator.authorize();
+      expect(endpoint.forms.single['code'], 'current');
+      expect(store.value, isNull);
+      expect(
+        diagnostics.events.where(
+          (e) => e.code == 'oauth.callback.state_mismatch',
+        ),
+        hasLength(2),
+      );
+      expect(coordinator.isAuthorizing, isFalse);
+    },
+  );
+
+  test(
+    'stale initial link leaves the current pending login resumable',
+    () async {
+      final pending = PkceFlow().start(config, now: now);
+      final store = MemoryPendingStore(value: pending);
+      final endpoint = FakeOAuthEndpoint();
+      final callbacks = FakeCallbackSource(
+        initial: config.redirectUri.replace(
+          queryParameters: {'code': 'old', 'state': 'old'},
+        ),
+      );
+      addTearDown(callbacks.controller.close);
+      final coordinator = buildCoordinator(
+        config: config,
+        callbacks: callbacks,
+        pendingStore: store,
+        tokenStore: MemoryTokenStore(),
+        endpoint: endpoint,
+        launcher: FakeLauncher((_) async => fail('Unexpected browser')),
+        now: now,
+      );
+      expect(await coordinator.resumePending(), isNull);
+      expect(store.value, same(pending));
+      expect(endpoint.forms, isEmpty);
+      expect(coordinator.isAuthorizing, isFalse);
+    },
+  );
+
+  test(
+    'the current provider rejection terminates without exchanging',
+    () async {
+      final endpoint = FakeOAuthEndpoint();
+      final callbacks = FakeCallbackSource();
+      addTearDown(callbacks.controller.close);
+      final coordinator = buildCoordinator(
+        config: config,
+        callbacks: callbacks,
+        pendingStore: MemoryPendingStore(),
+        tokenStore: MemoryTokenStore(),
+        endpoint: endpoint,
+        launcher: FakeLauncher((uri) async {
+          callbacks.add(
+            config.redirectUri.replace(
+              queryParameters: {
+                'state': uri.queryParameters['state']!,
+                'error': 'access_denied',
+              },
+            ),
+          );
+        }),
+        now: now,
+      );
+      await expectLater(
+        coordinator.authorize(),
+        throwsA(
+          isA<DAKitException>().having(
+            (e) => e.code,
+            'code',
+            'oauth.provider.access_denied',
+          ),
+        ),
+      );
+      expect(endpoint.forms, isEmpty);
+      expect(coordinator.isAuthorizing, isFalse);
+    },
+  );
+
   test('stalled pending cleanup settles cancellation and cannot erase new PKCE', () async {
     final blocked = Completer<void>();
     final store = MemoryPendingStore(clearFuture: blocked.future);

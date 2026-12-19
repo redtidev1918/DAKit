@@ -1,3 +1,26 @@
+# Browser callback ownership — 2026-12-19
+
+Branch `codex/oauth-callback-ownership` starts at `8021083`. DAViewer
+[PR 166](https://github.com/redtidev1918/DAViewer/pull/166) is the joint
+integration candidate. The active SDK and downstream SHAs belong in the
+candidate record before publication.
+
+Three cases failed on the baseline. A cancelled transaction could consume
+the next callback slot, a stale initial URI could interrupt recovery, and
+a duplicate state parameter could pass validation. The coordinator now
+checks ownership before selecting one callback. A foreign state records
+`oauth.callback.state_mismatch` without query data and leaves the current
+transaction available. A matching provider denial still ends it. The final
+validator enforces redirect, unique state, lifetime and provider result.
+
+Dart's [oauth2 grant](https://pub.dev/packages/oauth2) creates the request
+and S256 challenge. DAKit keeps the original verifier for recovery and
+uses the configured endpoint and token store. See the
+[DeviantArt protocol](https://deviantart.readme.io/docs/authentication).
+The local workspace passed formatting, analysis, 28 focused tests and 273
+full tests including the example client. No live credentials, publication,
+or device acceptance. Verify downstream builds before a ReleaseGraph PR.
+
 # Joint reliability checkpoint — 2026-10-12
 
 Latest implementation `2590cbec59e0193d231addc73b3373cbe2b9b88e`: full TokenStore
