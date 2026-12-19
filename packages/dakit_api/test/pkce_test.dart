@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:dakit_api/dakit_api.dart';
 import 'package:dakit_core/dakit_core.dart';
 import 'package:test/test.dart';
@@ -20,6 +22,15 @@ void main() {
     expect(query['redirect_uri'], 'dakit://oauth/callback');
     expect(query['code_challenge_method'], 'S256');
     expect(query['code_challenge'], hasLength(43));
+    // RFC 7636 section 4.2 and DeviantArt OAuth 2.1, checked 2026-12-19.
+    expect(
+      query['code_challenge'],
+      base64Url
+          .encode(sha256.convert(ascii.encode(pending.codeVerifier)).bytes)
+          .replaceAll('=', ''),
+    );
+    expect(query['state'], pending.state);
+    expect(query['scope'], 'basic browse');
     expect(pending.codeVerifier, hasLength(64));
     expect(pending.state, hasLength(48));
   });
@@ -38,6 +49,30 @@ void main() {
     );
 
     expect(result.code, 'abc');
+  });
+
+  test('rejects ambiguous callback state even if the last value matches', () {
+    final pending = PkceFlow().start(config, now: now);
+    expect(
+      () => PkceFlow().validateCallback(
+        config: config,
+        pending: pending,
+        callbackUri: config.redirectUri.replace(
+          queryParameters: {
+            'code': 'abc',
+            'state': ['other', pending.state],
+          },
+        ),
+        now: now,
+      ),
+      throwsA(
+        isA<DAKitException>().having(
+          (error) => error.code,
+          'code',
+          'oauth.callback.state_mismatch',
+        ),
+      ),
+    );
   });
 
   test('rejects mismatched state before exposing the code', () {
